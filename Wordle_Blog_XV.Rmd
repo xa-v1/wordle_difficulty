@@ -25,6 +25,10 @@ opts_chunk$set(fig.pos = "H", out.extra = "", fig.align = "center")
 {\small Credit: Getty Images}
 \end{center}
 
+\begin{center}
+GitHub Link: \url{https://github.com/xa-v1/wordle_difficulty/tree/main}
+\end{center}
+
 Wordle is a daily puzzle game developed in October 2021 by Welsh software engineer Josh Wardle. It was acquired by the New York Times in January 2022, and quickly integrated with their other digital puzzle offerings, leading to an even bigger jump in its already rising popularity. 
 
 For those who haven't played, the rules are as follows: players have six chances to guess an unknown five letter word, receiving clues based on letter position after each guess. A grey background means that the letter does not appear in the word, a yellow means the letter appears somewhere in the word, but you have placed it in the wrong position, and a green means that you have the letter in the correct position. The goal is to minimize the number of guesses you take to solve the puzzle, but harder words often push players towards their 5th or 6th guess, or to miss altogether. 
