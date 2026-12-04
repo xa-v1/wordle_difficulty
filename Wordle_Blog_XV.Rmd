@@ -1,0 +1,265 @@
+---
+title: "Streak Killers: What Makes a Wordle Answer Hard?"
+author: "Xavier Vortigern"
+date: "December 4th, 2026"
+output: pdf_document
+fontsize: 12pt
+geometry: margin=1in
+urlcolor: blue
+header-includes:
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \floatplacement{table}{H}
+  - \floatstyle{plain}
+  - \restylefloat{figure}
+  - \floatstyle{plaintop}
+  - \restylefloat{table}
+---
+```{r, echo=FALSE, message = FALSE, warning = FALSE}
+library(knitr)
+opts_chunk$set(fig.pos = "H", out.extra = "", fig.align = "center")
+```
+
+\begin{center}
+\includegraphics[width=0.8\textwidth]{Image1.png}\\
+{\small Credit: Getty Images}
+\end{center}
+
+Wordle is a daily puzzle game developed in October 2021 by Welsh software engineer Josh Wardle. It was acquired by the New York Times in January 2022, and quickly integrated with their other digital puzzle offerings, leading to an even bigger jump in its already rising popularity. 
+
+For those who haven't played, the rules are as follows: players have six chances to guess an unknown five letter word, receiving clues based on letter position after each guess. A grey background means that the letter does not appear in the word, a yellow means the letter appears somewhere in the word, but you have placed it in the wrong position, and a green means that you have the letter in the correct position. The goal is to minimize the number of guesses you take to solve the puzzle, but harder words often push players towards their 5th or 6th guess, or to miss altogether. 
+
+But how can we quantify what makes a word "hard"? Maybe it's a word with repeated letters, like MUMMY, or a word with uncommon letters, like MOXIE. Someone who has burned four guesses cycling through WATCH, LATCH, BATCH, and CATCH, only to find out the answer was HATCH might have a theory. However, this is something we don't have to entirely speculate on. Thousands of Wordle players post their results to Twitter/X every day, and we can use these posts to analyze how players perform across different words. 
+
+To gauge difficulty, we will look at four different word features: the relative frequency of letters in the word, whether the word has repeated letters, the number of "neighbors" the word has, and the familiarity of the word. We will then regress the fail rates and mean number of guesses on these features to find which features are most commonly associated with higher fail rates and more average guesses. Lastly, we will use this to find our models' prediction of the 10 hardest possible Wordle answers. 
+
+# Data
+
+The analysis will use four datasets. The first two are lists of Wordle's accepted guesses and possible answers, which reveal something interesting about the game that some players may not know. There are 12,972 accepted guesses, but only 2,315 possible answers. Some of the accepted guesses are words that no reasonable player would ever guess, like QAJAQ or PZAZZ (alternative spellings of kayak and pizzazz), but this means that we need to calculate our word features based off the set of *solutions* rather than the set of guesses. We will use these datasets when calculating the letter frequency, repeated letters, and neighbor counts.
+
+The dataset of player guesses will be our gauge of player performance. It spans 320 different puzzles with entries from nearly 1 million unique players. Each post records the puzzle, its answer, how many guesses the player needed, or if they failed. For each puzzle we will calculate the fail rate and the mean number of guesses among players who solved it.
+
+The word frequency list is built from submissions to OpenSubtitles, a site where users can upload subtitles for TV shows and movies. Because of this sampling, it should reflect conversational, everyday language relatively well and be a good gauge of how "common" a word is. 
+
+The dataset of player guesses was filtered before analysis in an attempt to remove noise and create a more accurate approximation of performance. To reduce noise from one time or infrequent posters, players were only kept if they had shared more than 10 games. The final sample has at least 1,700 tweets for each word and spans all 320 puzzles. 
+
+# Word Features 
+
+The first word feature we will look at is the relative frequency of letters in the word. This is calculated by assigning a value to each letter in the word based on how often it appears in the solution list. For example, X appears 37 times out of the 11,575 letter appearances in the solution list, giving it a frequency of 0.0032. This value is calculated for each letter in the word and averaged to give a total letter frequency score for the word. This quantifies how likely a player is to get a yellow or green tile when guessing.
+
+Next is the appearance of repeated letters. This is a binary variable equal to 1 if there is a repeated letter, and 0 if there is not. Words with repeated letters are not considered good starting words because of the reduced information they provide. Therefore, the occurrence of a repeated letter is often not realized until later guesses, which can lead to more guesses and a higher fail rate. Two related cases that our model does not account for are words with two repeated letters, like VIVID, and words with triple letters, like FLUFF. While these words are likely even harder than words with just one repeated letter, they are represented sparsely in the sample, so we would not be able to get an accurate estimate of their effect on difficulty. Therefore they will simply be assigned the same binary as other words with repeated letters.
+
+Next, for the "neighbor" feature, two measures were considered. The first is a simple count of possible answers that differ from the solution by one letter. The second is the size of the largest group of words that all differ from the solution in the same position. For this measure, a word counts if it is a possible answer or if it is another accepted guess that appears at least once per million words in the subtitle data. For CATCH, the largest group is the six words ending in _ATCH: HATCH, BATCH, LATCH, WATCH, MATCH, and PATCH. The second measure is used because it better matches how players guess when stuck. With four green letters, the most likely guesses are familiar words that differ in the one missing position.
+
+Lastly, the "familiarity" of the word is calculated with the OpenSubtitles dataset. This is the base 10 log of how often the answer appears per million words in the sample. A value of 0 means 1 occurrence per million words, 1 means 10 occurrences per million words, etc. This is a good approximation of how familiar a word is, and how likely a player is to guess it when stuck.
+
+# Methodology 
+
+For modeling, we will treat each puzzle as one observation and look at two different outcome variables: the fail rate and the mean number of guesses. We will use an OLS regression model for each to estimate how much each word feature is associated with these outcomes. Both outcomes need to be measured separately because the mean number of guesses does not include failed attempts. They will also both be weighted by the number of users, so puzzles with more tweets will count more. Each regression will include the four word features discussed above, as well as a control for puzzle number. 
+
+This control is important because, as shown in Figure 1, the fail rate has declined over time. This could be because players got better over time, or because people got less comfortable sharing losses, however the true reason is unknown. 
+
+```{r time-trends, echo=FALSE, message=FALSE, warning=FALSE, fig.height=5, fig.cap="Fail rate and average guesses among solvers for each puzzle, by puzzle number. Lines are fitted linear trends."}
+library(tidyverse)
+library(scales)
+library(patchwork)
+puzzles <- read_csv("puzzles.csv", show_col_types = FALSE)
+
+p_fail <- ggplot(puzzles, aes(Game, fail_rate)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE, color = "blue") +
+  scale_y_continuous(labels = percent) +
+  labs(title = "Fail Rate Over Time", x = NULL, y = "Fail rate") +
+  theme_minimal()
+
+p_guess <- ggplot(puzzles, aes(Game, mean_guesses_solved)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  labs(title = "Average Guesses Over Time", x = "Puzzle number",
+       y = "Mean guesses (solvers only)") +
+  theme_minimal()
+
+p_fail / p_guess
+```
+
+The fail rates show a much clearer downward trend, while the mean number of guesses is more flat, but puzzle number will be included as a control for both regardless. Since the word features are unrelated to when a puzzle appeared, leaving it out barely changes the estimates, while including it removes variation unrelated to the words and makes the estimates more precise. 
+
+Robust standard errors are used because fail rates vary much more for difficult puzzles than for easy ones. One drawback of using OLS here is that it predicts negative fail rates for some of the easier puzzles. 
+
+# Results 
+
+Table 1 reports both models. Fail rate coefficients are in percentage points, and mean guess coefficients are in guesses. Each coefficient compares puzzles that are alike on the other variables. For example, the repeated letter coefficient compares words with a repeated letter to words without one.
+
+```{r results-table, echo=FALSE, message=FALSE, warning=FALSE, results='asis'}
+library(stargazer)
+library(sandwich)
+library(lmtest)
+
+puzzles <- puzzles %>% mutate(fail_pct = 100 * fail_rate)
+
+m_fail  <- lm(fail_pct ~ Game + log_freq + letter_score_z + max_slot + has_repeat,
+              weights = n_users, data = puzzles)
+m_guess <- lm(mean_guesses_solved ~ Game + log_freq + letter_score_z + max_slot + has_repeat,
+              weights = n_users, data = puzzles)
+
+rob <- function(m) coeftest(m, vcov = vcovHC(m, type = "HC1"))
+
+stargazer(m_fail, m_guess,
+          type = "latex", header = FALSE, table.placement = "H", no.space = TRUE,
+          title = "OLS Regressions of Puzzle Difficulty on Word Features",
+          dep.var.labels = c("Fail Rate (pct. points)", "Mean Guesses"),
+          dep.var.caption = "",
+          covariate.labels = c("Puzzle Number", "Log Word Frequency",
+                               "Standardized Letter Score", "Largest Neighbor Group",
+                               "Repeated Letter", "Constant"),
+          se = list(rob(m_fail)[, 2], rob(m_guess)[, 2]),
+          p  = list(rob(m_fail)[, 4], rob(m_guess)[, 4]),
+          omit.stat = c("f", "ser"),
+          star.cutoffs = c(0.1, 0.05, 0.01),
+          notes = c("HC1 Standard Errors"),
+          notes.append = TRUE, notes.align = "l")
+```
+Word frequency is negative and significant in both models. A word that is 10 times more common is associated with a fail rate about 0.8 percentage points lower and about 0.07 fewer guesses.
+
+Letter score is also negative in both models. A one standard deviation increase is associated with a fail rate about 0.5 percentage points lower (significant at the 5% level) and about 0.09 fewer guesses (1% level).
+
+The neighbors measure shows the most interesting pattern. Each additional word in the largest neighbor group is associated with a fail rate 1.1 percentage points higher, but only 0.02 more guesses. This means that the "rhyme trap" is associated with pushing players all the way to failure rather than just increasing how many guesses they need to solve the puzzle.
+
+If we look at the median fail rate by the size of the largest neighbor group, we can see that the association is not linear. There is a big jump between words with 3 neighbors and those with 4+, so the association seems to be driven by words with large neighbor groups. 
+
+```{r neighbor-chart, echo=FALSE, message=FALSE, warning=FALSE, fig.height=4, fig.cap="Median fail rate of puzzles grouped by the number of words in the answer's largest neighbor group."}
+puzzles %>%
+  mutate(group = factor(ifelse(max_slot >= 4, "4+", as.character(max_slot)),
+                        levels = c("0", "1", "2", "3", "4+"))) %>%
+  group_by(group) %>%
+  summarise(median_fail = median(fail_rate)) %>%
+  ggplot(aes(group, median_fail, group = 1)) +
+  geom_line(color = "darkgreen") +
+  geom_point(size = 2.5, color = "darkgreen") +
+  scale_y_continuous(labels = percent, limits = c(0, NA)) +
+  labs(title = "Median Fail Rate by Size of Largest Neighbor Group",
+       x = "Words in Largest Neighbor Group", y = "Median Fail Rate") +
+  theme_minimal()
+```
+
+Repeated letters have the largest coefficients in both models, being associated with a fail rate about 2.4 percentage points higher and about 0.23 more guesses than words without a repeated letter.
+
+Because the two outcomes are in different units, Table 2 puts each coefficient in context. Fail rate coefficients are compared with the median fail rate (2.7%), and guess coefficients with the standard deviation of mean guesses (0.235), since every puzzle averages between 3.5 and 5 guesses and even meaningful differences look small next to the mean. On this scale, a repeated letter is associated with a fail rate nearly 90% above the median puzzle's and almost one standard deviation more guesses, making it the only feature that is large on both outcomes. Each additional word in the largest neighbor group adds about 40% of the median fail rate, but only a tenth of a standard deviation in guesses.
+
+```{r relative-effects, echo=FALSE, message=FALSE, warning=FALSE, results='asis'}
+features <- c("max_slot", "has_repeatTRUE", "letter_score_z", "log_freq")
+median_fail <- median(puzzles$fail_pct)
+sd_guess    <- sd(puzzles$mean_guesses_solved)
+
+tibble(
+  Feature = c("+1 Word in Largest Group", "Repeated Letter",
+              "+1 SD Letter Score", "10x More Common Word"),
+  `Fail Rate (pts)`  = sprintf("%.2f", coef(m_fail)[features]),
+  `% of Median`   = sprintf("%.0f", 100 * coef(m_fail)[features] / median_fail),
+  Guesses            = sprintf("%.3f", coef(m_guess)[features]),
+  `SDs of Guesses`   = sprintf("%.2f", coef(m_guess)[features] / sd_guess)
+) %>%
+  as.data.frame() %>%
+  stargazer(type = "latex", header = FALSE, table.placement = "H", no.space = TRUE, summary = FALSE, rownames = FALSE,
+            title = "Coefficients Relative to a Typical Puzzle",
+            label = "tab:relative", font.size = "small",
+            notes = c(sprintf("Median Fail Rate = %.1f percent;", median_fail),
+                      sprintf("Standard Deviation of Mean Guesses = %.3f.", sd_guess)),
+            notes.align = "l")
+```
+
+# Our Models' Predicted Hardest Words
+
+Now, with these coefficients, we can predict the fail rate and mean number of guesses for all words in the solution set. We can then use these predicted rates to rank the words by our models' predicted difficulty. Our models' predicted top 10 hardest Wordle answers are shown in Table 3. 
+
+```{r hardest-predicted, echo=FALSE, message=FALSE, warning=FALSE, results='asis'}
+solutions <- tolower(read_csv("valid_solutions.csv", show_col_types = FALSE)$word)
+guesses   <- tolower(read_csv("valid_guesses.csv", show_col_types = FALSE)$word)
+
+letter_freq <- prop.table(table(unlist(strsplit(solutions, ""))))
+
+freq <- read_delim("en_full.txt", delim = " ", col_names = c("word", "count"),
+                   quote = "", show_col_types = FALSE) %>%
+  mutate(word = tolower(word)) %>%
+  group_by(word) %>%
+  summarise(count = sum(count), .groups = "drop")
+total_tokens <- sum(freq$count)
+
+familiar_words <- union(
+  solutions,
+  freq %>% filter(word %in% guesses, count / total_tokens * 1e6 >= 1) %>% pull(word)
+)
+
+familiar_mat <- do.call(rbind, strsplit(familiar_words, ""))
+max_slot_neighbors <- function(word) {
+  w <- strsplit(word, "")[[1]]
+  max(sapply(1:5, function(i) {
+    same_other4 <- rowSums(familiar_mat[, -i] == matrix(w[-i], nrow(familiar_mat), 4, byrow = TRUE)) == 4
+    sum(same_other4 & familiar_mat[, i] != w[i])
+  }))
+}
+
+all_words <- tibble(word = solutions) %>%
+  mutate(
+    has_repeat   = map_lgl(word, ~ anyDuplicated(strsplit(.x, "")[[1]]) > 0),
+    letter_score = map_dbl(word, ~ mean(letter_freq[strsplit(.x, "")[[1]]])),
+    max_slot     = map_int(word, max_slot_neighbors)
+  ) %>%
+  left_join(freq, by = "word") %>%
+  mutate(
+    log_freq       = log10(count / total_tokens * 1e6),
+    letter_score_z = (letter_score - mean(puzzles$letter_score)) / sd(puzzles$letter_score),
+    Game           = median(puzzles$Game)
+  ) %>%
+  filter(!is.na(log_freq))
+
+all_words <- all_words %>%
+  mutate(
+    pred_fail  = predict(m_fail,  newdata = all_words),
+    pred_guess = predict(m_guess, newdata = all_words),
+    difficulty = (as.numeric(scale(pred_fail)) + as.numeric(scale(pred_guess))) / 2
+  ) %>%
+  arrange(desc(difficulty))
+
+all_words %>%
+  slice(1:10) %>%
+  transmute(
+    Word              = toupper(word),
+    `% Fail Rate` = sprintf("%.1f", pred_fail),
+    `Mean Guesses`    = sprintf("%.2f", pred_guess),
+    Repeat            = ifelse(has_repeat, "Yes", "No"),
+    `Largest Group`   = max_slot,
+    `Letters (SD)`    = sprintf("%.2f", letter_score_z),
+    `Log Freq.`       = sprintf("%.2f", log_freq)
+  ) %>%
+  as.data.frame() %>%
+  stargazer(type = "latex", header = FALSE, table.placement = "H", no.space = TRUE, summary = FALSE, rownames = FALSE,
+            title = "The Ten Hardest Possible Answers, as Predicted by the Models",
+            label = "tab:hardest", font.size = "small",
+            notes = c(
+                      "Ranked by the average of the standardized predicted fail rate and guesses."),
+            notes.align = "l")
+```
+
+Since the coefficients on the repeated letter variable had the largest relative effect for each model, we can see that words with repeated letters dominate the list, with 9/10 of the words having repeats. We can also see that words with more neighbors in the largest neighbor group have higher predicted failure rates, but not necessarily higher predicted mean guesses, which is consistent with the regression results. 
+
+# Limitations 
+
+There are a few limitations to the above results. First, and likely the biggest limitation, is that the sample of player performance is self reported. If players are less likely to post when they fail, the true failure rate is understated. This also means that these associations may only apply in players who post their results, and do not necessarily generalize to all Wordle players. 
+
+There are also countless other factors at play when it comes to player performance, such as how much sleep they got the night before or whether or not they are a native English speaker. Our model cannot possibly account for these factors, so we can't say that a repeated letter *makes* a word harder, only that it is associated with a higher failure rate.
+
+Lastly, these models describe words rather than human guessing patterns. For example, we do not account for the fact that most players probably start with an "optimal" starting word that has no repeated letters and contains common letters. This means that the repeated letter variable is likely capturing some of the effect of starting with a good first guess, which is not a feature of the solution word itself.
+
+# Conclusion
+
+So what makes a Wordle answer hard? Among people who shared their results, two word features stand out. Words with a repeated letter, like MUMMY, are associated with fail rates about 2.4 percentage points higher, nearly double a typical puzzle's fail rate, and with more guesses among players who solve them. Rhyme traps are associated with higher difficulty as well. Each additional familiar word that differs from the answer in the same position is associated with a fail rate about 1.1 percentage points higher. Interestingly, rhyme traps barely change how many guesses solvers need on average, but are more heavily associated with higher failure rates. Rare words and uncommon letters, like those in MOXIE, are also linked to harder puzzles, though less strongly.
+
+So next time you fire up Wordle, keep these features in mind. If you're in a rhyme trap situation, maybe burn a guess to eliminate a few of the letters you think might fill the last spot. You might take a few extra guesses to get there, but at least your streak will stay alive.
+
+# Sources
+
+- Wordle game results shared on Twitter: Wordle Games dataset, Kaggle. <https://www.kaggle.com/datasets/scarcalvetsis/wordle-games>
+- Wordle answer and allowed-guess lists: Wordle Valid Words dataset, Kaggle. <https://www.kaggle.com/datasets/bcruise/wordle-valid-words>
+- Word frequencies: FrequencyWords (OpenSubtitles 2018), Hermit Dave, GitHub. <https://github.com/hermitdave/FrequencyWords>
+- Background on Wordle: "Wordle," Wikipedia. <https://en.wikipedia.org/wiki/Wordle>
